@@ -1,37 +1,42 @@
 // Tests for the local patches on this fork. See docs/agents.md.
 
-import {EventEmitter} from 'node:events';
-import {createRequire} from 'node:module';
-import {setImmediate} from 'node:timers/promises';
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+const {afterEach, describe, it, mock} = require('node:test');
+const {setImmediate} = require('node:timers/promises');
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-
-const require = createRequire(import.meta.url);
 const SteamUser = require('../index.js');
 const EMsg = require('../enums/EMsg.js');
+
+const assertErrorCall = (fn, message) => {
+	assert.equal(fn.mock.callCount(), 1);
+	const [error] = fn.mock.calls[0].arguments;
+	assert.ok(error instanceof Error);
+	assert.equal(error.message, message);
+};
 
 describe('persona updates', () => {
 	it('ignores persona updates without processing, caching, or emitting them', async () => {
 		const {_handlerManager} = SteamUser.prototype;
 		const client = {
 			users: {},
-			_processUserPersona: vi.fn().mockResolvedValue({gameid: '322330'}),
-			_emitIdEvent: vi.fn(),
-			_addAppToCache: vi.fn()
+			_processUserPersona: mock.fn(async () => ({gameid: '322330'})),
+			_emitIdEvent: mock.fn(),
+			_addAppToCache: mock.fn()
 		};
 		const body = {
 			friends: [{friendid: '76561198000000000', gameid: '322330'}]
 		};
 
-		expect(_handlerManager.hasHandler(EMsg.ClientPersonaState)).toBe(true);
+		assert.equal(_handlerManager.hasHandler(EMsg.ClientPersonaState), true);
 		_handlerManager.emit(client, EMsg.ClientPersonaState, body);
 		await setImmediate();
 
-		expect(client._processUserPersona).not.toHaveBeenCalled();
-		expect(client.users).toEqual({});
-		expect(client._emitIdEvent).not.toHaveBeenCalled();
-		expect(client._addAppToCache).not.toHaveBeenCalled();
-		expect(body.friends[0]).toEqual({
+		assert.equal(client._processUserPersona.mock.callCount(), 0);
+		assert.deepEqual(client.users, {});
+		assert.equal(client._emitIdEvent.mock.callCount(), 0);
+		assert.equal(client._addAppToCache.mock.callCount(), 0);
+		assert.deepEqual(body.friends[0], {
 			friendid: '76561198000000000',
 			gameid: '322330'
 		});
@@ -39,7 +44,7 @@ describe('persona updates', () => {
 });
 
 describe('repeated logon', () => {
-	it.each([
+	for (const {message, ...state} of [
 		{
 			steamID: '76561198000000000',
 			_connecting: false,
@@ -55,19 +60,20 @@ describe('repeated logon', () => {
 			_connecting: true,
 			message: 'Already logged on, cannot log on again'
 		}
-	])('emits `$message` without changing login state', async ({message, ...state}) => {
-		const client = Object.assign(new EventEmitter(), state);
-		const onError = vi.fn();
-		client.on('error', onError);
+	]) {
+		it(`emits \`${message}\` without changing login state (connecting: ${state._connecting})`, async () => {
+			const client = Object.assign(new EventEmitter(), state);
+			const onError = mock.fn();
+			client.on('error', onError);
 
-		SteamUser.prototype.logOn.call(client, {anonymous: true});
-		await setImmediate();
+			SteamUser.prototype.logOn.call(client, {anonymous: true});
+			await setImmediate();
 
-		expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({message}));
-		expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
-		expect(client.steamID).toBe(state.steamID);
-		expect(client._connecting).toBe(state._connecting);
-	});
+			assertErrorCall(onError, message);
+			assert.equal(client.steamID, state.steamID);
+			assert.equal(client._connecting, state._connecting);
+		});
+	}
 });
 
 const respond = (value) => () => Promise.resolve(value);
@@ -98,17 +104,17 @@ describe('shared CM list cache', () => {
 		const client = Object.assign(new EventEmitter(), {
 			options: {protocol: WebSocket, localAddress: nextAddress(), ...options},
 			_logOnDetails: {cell_id: cellId},
-			_ttlCache: {get: vi.fn(), getKeys: () => [], delete: vi.fn()},
+			_ttlCache: {get: mock.fn(), getKeys: () => [], delete: mock.fn()},
 			_connectionClosed: false,
 			// The next failure is final, so steam-user emits `error` instead of scheduling a retry.
 			_getCmListAttempts: 9,
-			_cleanupClosedConnection: vi.fn(),
-			_apiRequest: vi.fn(apiRequest),
+			_cleanupClosedConnection: mock.fn(),
+			_apiRequest: mock.fn(apiRequest),
 			_getProxyAgent: () => {
 				throw stop;
 			}
 		});
-		client.on('error', vi.fn());
+		client.on('error', () => {});
 		return client;
 	};
 
@@ -123,8 +129,8 @@ describe('shared CM list cache', () => {
 	};
 
 	afterEach(() => {
-		vi.restoreAllMocks();
-		vi.useRealTimers();
+		mock.restoreAll();
+		mock.timers.reset();
 	});
 
 	it('requests the list without steam-user per-instance caching', async () => {
@@ -132,14 +138,15 @@ describe('shared CM list cache', () => {
 
 		await connect(client);
 
-		expect(client._apiRequest).toHaveBeenCalledExactlyOnceWith(
-			'GET',
-			'ISteamDirectory',
-			'GetCMListForConnect',
-			1,
-			expect.objectContaining({cmtype: 'websockets', cellid: '0'})
-		);
-		expect(client._lastChosenCM?.endpoint).toBe('cm0:443');
+		assert.equal(client._apiRequest.mock.callCount(), 1);
+		const args = client._apiRequest.mock.calls[0].arguments;
+		// Upstream passes a 6th argument, a per-instance cache TTL.
+		assert.equal(args.length, 5);
+		const [method, iface, name, version, query] = args;
+		assert.deepEqual([method, iface, name, version], ['GET', 'ISteamDirectory', 'GetCMListForConnect', 1]);
+		assert.equal(query.cmtype, 'websockets');
+		assert.equal(query.cellid, '0');
+		assert.equal(client._lastChosenCM?.endpoint, 'cm0:443');
 	});
 
 	it('shares one in-flight request between clients with the same connection and query', async () => {
@@ -154,28 +161,30 @@ describe('shared CM list cache', () => {
 		resolve(createList(1));
 		await Promise.all(connections);
 
-		expect(first._apiRequest).toHaveBeenCalledOnce();
-		expect(second._apiRequest).not.toHaveBeenCalled();
-		expect(second._lastChosenCM?.endpoint).toBe('cm0:443');
+		assert.equal(first._apiRequest.mock.callCount(), 1);
+		assert.equal(second._apiRequest.mock.callCount(), 0);
+		assert.equal(second._lastChosenCM?.endpoint, 'cm0:443');
 	});
 
-	it.each([
+	for (const {name, options, other} of [
 		{name: 'socks proxy', options: {socksProxy: 'socks5://a'}, other: {socksProxy: 'socks5://b'}},
 		{name: 'http proxy', options: {httpProxy: 'http://a'}, other: {httpProxy: 'http://b'}},
 		{name: 'proxy type', options: {socksProxy: 'socks5://a'}, other: {httpProxy: 'socks5://a'}},
 		{name: 'local address', options: {localAddress: 'a'}, other: {localAddress: 'b'}},
 		{name: 'cmtype', options: {protocol: WebSocket}, other: {protocol: TCP}}
-	])('does not share lists between different $name', async ({options, other}) => {
-		const localAddress = nextAddress();
-		const first = createClient(respond(createList(1)), {localAddress, ...options});
-		const second = createClient(respond(createList(1)), {localAddress, ...other});
+	]) {
+		it(`does not share lists between different ${name}`, async () => {
+			const localAddress = nextAddress();
+			const first = createClient(respond(createList(1)), {localAddress, ...options});
+			const second = createClient(respond(createList(1)), {localAddress, ...other});
 
-		await connect(first);
-		await connect(second);
+			await connect(first);
+			await connect(second);
 
-		expect(first._apiRequest).toHaveBeenCalledOnce();
-		expect(second._apiRequest).toHaveBeenCalledOnce();
-	});
+			assert.equal(first._apiRequest.mock.callCount(), 1);
+			assert.equal(second._apiRequest.mock.callCount(), 1);
+		});
+	}
 
 	it('does not share lists between different cell ids', async () => {
 		const first = createClient(respond(createList(1)), {}, 1);
@@ -184,11 +193,11 @@ describe('shared CM list cache', () => {
 		await connect(first);
 		await connect(second);
 
-		expect(second._apiRequest).toHaveBeenCalledOnce();
+		assert.equal(second._apiRequest.mock.callCount(), 1);
 	});
 
 	it('bumps wtd_load of the chosen CM so the next clients prefer other CMs', async () => {
-		vi.spyOn(Math, 'random').mockReturnValue(0);
+		mock.method(Math, 'random', () => 0);
 		const list = createList(10, 10.5, 50);
 		const localAddress = nextAddress();
 		const chosen = [];
@@ -199,43 +208,45 @@ describe('shared CM list cache', () => {
 			chosen.push(client._lastChosenCM?.endpoint);
 		}
 
-		expect(chosen).toEqual(['cm0:443', 'cm1:443', 'cm0:443', 'cm1:443']);
-		expect(list.response.serverlist['0'].wtd_load).toBe(30);
-		expect(list.response.serverlist['1'].wtd_load).toBe(30.5);
-		expect(list.response.serverlist['2'].wtd_load).toBe('50');
+		assert.deepEqual(chosen, ['cm0:443', 'cm1:443', 'cm0:443', 'cm1:443']);
+		assert.equal(list.response.serverlist['0'].wtd_load, 30);
+		assert.equal(list.response.serverlist['1'].wtd_load, 30.5);
+		assert.equal(list.response.serverlist['2'].wtd_load, '50');
 	});
 
 	it('requests a new list after 1 minute', async () => {
-		vi.useFakeTimers();
+		mock.timers.enable({apis: ['setTimeout']});
 		const first = createClient(respond(createList(1)));
 		const second = createClient(respond(createList(1)), {localAddress: first.options.localAddress});
 
 		await connect(first);
-		vi.advanceTimersByTime(59_999);
+		mock.timers.tick(59_999);
 		await connect(second);
-		expect(second._apiRequest).not.toHaveBeenCalled();
+		assert.equal(second._apiRequest.mock.callCount(), 0);
 
-		vi.advanceTimersByTime(1);
+		mock.timers.tick(1);
 		await connect(second);
-		expect(second._apiRequest).toHaveBeenCalledOnce();
+		assert.equal(second._apiRequest.mock.callCount(), 1);
 	});
 
-	it.each([
+	for (const {name, apiRequest, error} of [
 		{name: 'failed requests', apiRequest: () => Promise.reject(new Error('HTTP error 429')), error: 'HTTP error 429'},
 		{name: 'empty lists', apiRequest: respond({response: {serverlist: {}}}), error: 'No Steam servers available'},
 		{name: 'missing lists', apiRequest: respond({response: {}}), error: 'No Steam servers available'}
-	])('does not cache $name and keeps steam-user error handling', async ({apiRequest, error}) => {
-		const first = createClient(apiRequest);
-		const onError = vi.fn();
-		first.on('error', onError);
-		const second = createClient(respond(createList(1)), {localAddress: first.options.localAddress});
+	]) {
+		it(`does not cache ${name} and keeps steam-user error handling`, async () => {
+			const first = createClient(apiRequest);
+			const onError = mock.fn();
+			first.on('error', onError);
+			const second = createClient(respond(createList(1)), {localAddress: first.options.localAddress});
 
-		await connect(first);
-		await connect(second);
+			await connect(first);
+			await connect(second);
 
-		expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({message: error}));
-		expect(first._cleanupClosedConnection).toHaveBeenCalledOnce();
-		expect(second._apiRequest).toHaveBeenCalledOnce();
-		expect(second._lastChosenCM?.endpoint).toBe('cm0:443');
-	});
+			assertErrorCall(onError, error);
+			assert.equal(first._cleanupClosedConnection.mock.callCount(), 1);
+			assert.equal(second._apiRequest.mock.callCount(), 1);
+			assert.equal(second._lastChosenCM?.endpoint, 'cm0:443');
+		});
+	}
 });
