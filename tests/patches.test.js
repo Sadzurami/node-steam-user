@@ -10,6 +10,7 @@ const EMsg = require('../enums/EMsg.js');
 
 const assertErrorCall = (fn, message) => {
 	assert.equal(fn.mock.callCount(), 1);
+	assert.equal(fn.mock.calls[0].arguments.length, 1);
 	const [error] = fn.mock.calls[0].arguments;
 	assert.ok(error instanceof Error);
 	assert.equal(error.message, message);
