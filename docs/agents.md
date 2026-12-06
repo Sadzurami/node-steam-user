@@ -28,8 +28,10 @@ Dropped on purpose; don't re-add these:
 
 ## Tests
 
-- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`. Vitest needs Node `^22.12 || >=24`.
+- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`. Vitest 4 needs Node `^20 || ^22 || >=24`.
   The library itself still supports the upstream `engines` range.
+- Keep `vitest` on `^4`. Vitest 5 crashes `npm install` on Node 20 / npm 10.8 (`Cannot read properties of null (reading
+  'edgesOut')`), and that breaks the upstream CI `syntax-check` job for Node 20.
 - The tests call `SteamUser.prototype` methods on stub clients and don't touch the network.
   - The CM-list tests stop `_doConnection` right after a CM is chosen by making `_getProxyAgent` throw.
   - They set `_getCmListAttempts: 9` so that a failure emits `error` instead of scheduling a retry.

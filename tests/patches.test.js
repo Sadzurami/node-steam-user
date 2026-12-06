@@ -143,7 +143,10 @@ describe('shared CM list cache', () => {
 	});
 
 	it('shares one in-flight request between clients with the same connection and query', async () => {
-		const {promise, resolve} = Promise.withResolvers();
+		let resolve;
+		const promise = new Promise((res) => {
+			resolve = res;
+		});
 		const first = createClient(() => promise);
 		const second = createClient(respond(createList(1)), {localAddress: first.options.localAddress});
 
