@@ -37,8 +37,7 @@ Dropped on purpose; don't re-add these:
 - Don't add test frameworks (or any other package) to `package.json`. Upstream CI caches `node_modules` under one fixed
   key (`Linux-node_modules`) for every Node version. Any change to the dependencies makes older npm versions crash
   with `Cannot read properties of null (reading 'edgesOut')` when they install on top of that cached copy, and the
-  `syntax-check` job fails. Keeping the dependencies identical to upstream avoids that. (Vitest was tried and dropped
-  for this reason and because of an npm 10 peer-dependency crash.)
+  `syntax-check` job fails. Keeping the dependencies identical to upstream avoids that.
 - CI: the `test` job in `.github/workflows/lint-and-syntax-check.yml` is local. It runs `npm test` on Node 20, 22 and
   24 without a cache.
 - The tests call `SteamUser.prototype` methods on stub clients and don't touch the network.
