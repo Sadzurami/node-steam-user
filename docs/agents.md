@@ -28,10 +28,14 @@ Dropped on purpose; don't re-add these:
 
 ## Tests
 
-- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`. Vitest 4 needs Node `^20 || ^22 || >=24`.
-  The library itself still supports the upstream `engines` range.
-- Keep `vitest` on `^4`. Vitest 5 crashes `npm install` on Node 20 / npm 10.8 (`Cannot read properties of null (reading
-  'edgesOut')`), and that breaks the upstream CI `syntax-check` job for Node 20.
+- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`, which runs `npx --yes vitest@4 run`.
+  Vitest 4 needs Node `^20 || ^22 || >=24`. The library itself still supports the upstream `engines` range.
+- Don't add `vitest` (or any other package) to `package.json`. Upstream CI caches `node_modules` under one fixed key
+  (`Linux-node_modules`) for every Node version. Any change to the dependencies makes older npm versions crash with
+  `Cannot read properties of null (reading 'edgesOut')` when they install on top of that cached copy, and the
+  `syntax-check` job fails. Keeping the dependencies identical to upstream avoids that.
+- CI: the `test` job in `.github/workflows/lint-and-syntax-check.yml` is local. It runs `npm test` on Node 20, 22 and
+  24 without a cache.
 - The tests call `SteamUser.prototype` methods on stub clients and don't touch the network.
   - The CM-list tests stop `_doConnection` right after a CM is chosen by making `_getProxyAgent` throw.
   - They set `_getCmListAttempts: 9` so that a failure emits `error` instead of scheduling a retry.
@@ -56,8 +60,9 @@ Dropped on purpose; don't re-add these:
      - the retry and `No Steam servers available` handling.
      - whether `logOn` still throws in `nextTick`.
    - If upstream fixes #432 or #441 itself, drop that patch and its tests, and update this doc.
-3. `package.json`: keep upstream's version and fields. The only local additions are the `vitest` dev dependency and
-   the `"test": "vitest run"` script. Don't let `npm install` reformat other fields. Upstream has `package-lock=false`.
+3. `package.json`: keep upstream's version, fields and dependencies. The only local addition is the
+   `"test": "npx --yes vitest@4 run"` script. Upstream has `package-lock=false`.
+   In the workflow, keep upstream's jobs as they are and re-add the local `test` job if a merge drops it.
 4. Run `npm install`, `npm test`, and `npx eslint components tests`.
 5. Review `git diff origin/master patch-1 -- components`. It should contain only the patches from the table above.
 6. Commit the merge and any fixes, then push `patch-1`.

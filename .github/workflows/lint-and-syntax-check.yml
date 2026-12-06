@@ -51,6 +51,31 @@ jobs:
             -   name: Syntax check
                 run: node index.js
 
+    test:
+        # Local patches are covered by tests/patches.test.js. Vitest 4 supports Node 20+ only.
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != 'DoctorMcKay/node-steam-user'
+        runs-on: ubuntu-latest
+
+        strategy:
+            matrix:
+                node-version: [ 20.x, 22.x, 24.x ]
+
+        steps:
+            -   uses: actions/checkout@v4
+                with:
+                    fetch-depth: 1
+
+            -   name: Use Node.js ${{ matrix.node-version }}
+                uses: actions/setup-node@v4
+                with:
+                    node-version: ${{ matrix.node-version }}
+
+            -   name: npm install
+                run: npm install
+
+            -   name: Test
+                run: npm test
+
     publish:
         needs: [ lint, syntax-check ]
         if: success() && github.event.ref == 'refs/heads/master' && contains(github.event.head_commit.message, '#npm-publish')
