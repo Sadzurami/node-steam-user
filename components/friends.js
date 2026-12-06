@@ -1052,57 +1052,8 @@ function processInviteToken(userSteamId, token) {
 
 // Handlers
 
-SteamUserBase.prototype._handlerManager.add(EMsg.ClientPersonaState, function(body) {
-	body.friends.forEach((u) => {
-		/**
-		 * @type {Proto_CMsgClientPersonaState_Friend}
-		 */
-		let user = u;
-
-		let sid = new SteamID(user.friendid.toString());
-		let sid64 = sid.getSteamID64();
-		delete user.friendid;
-
-		if (!this.users[sid64]) {
-			this.users[sid64] = {};
-		} else {
-			// Replace unknown data in the received object with already-known data
-			for (let i in this.users[sid64]) {
-				if (Object.hasOwnProperty.call(this.users[sid64], i) && Object.hasOwnProperty.call(user, i) && user[i] === null) {
-					user[i] = this.users[sid64][i];
-				}
-			}
-		}
-
-		this._processUserPersona(user).then((processedUser) => {
-			if (!this.users[sid64]) {
-				// We must have logged off or disconnected between then and now
-				return;
-			}
-
-			/**
-			 * Emitted when we receive persona info about a user.
-			 * You can also listen for user#steamid64 to get info only for a specific user.
-			 *
-			 * @event SteamUser#user
-			 * @param {SteamID} steamID - The SteamID of the user
-			 * @param {UserPersona} user - An object containing the user's persona info
-			 */
-
-			this._emitIdEvent('user', sid, processedUser);
-
-			if (processedUser.gameid && processedUser.gameid != 0) {
-				this._addAppToCache(processedUser.gameid);
-			}
-
-			for (let i in processedUser) {
-				if (Object.hasOwnProperty.call(processedUser, i) && processedUser[i] !== null) {
-					this.users[sid64][i] = processedUser[i];
-				}
-			}
-		});
-	});
-});
+// Ignore persona updates to bypass https://github.com/DoctorMcKay/node-steam-user/issues/441.
+SteamUserBase.prototype._handlerManager.add(EMsg.ClientPersonaState, function() {});
 
 SteamUserBase.prototype._handlerManager.add(EMsg.ClientClanState, function(body) {
 	let sid = new SteamID(body.steamid_clan.toString());
