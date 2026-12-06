@@ -28,7 +28,11 @@ Dropped on purpose; don't re-add these:
 
 ## Tests
 
-- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`, which runs `npx --yes vitest@4 run`.
+- `tests/patches.test.js` (Vitest) covers all three patches. Run it with `npm test`, which runs
+  `npx --yes --legacy-peer-deps vitest@4 run`.
+  - `--legacy-peer-deps` is required. vite 8 → optional peer `@vitejs/devtools-vitest` → peer `vitest@*` forms a
+    peer loop that makes npm 10.8/10.9 (Node 20/22) crash with `Cannot read properties of null (reading 'edgesOut')`.
+    Vitest doesn't need any of its peers here.
   Vitest 4 needs Node `^20 || ^22 || >=24`. The library itself still supports the upstream `engines` range.
 - Don't add `vitest` (or any other package) to `package.json`. Upstream CI caches `node_modules` under one fixed key
   (`Linux-node_modules`) for every Node version. Any change to the dependencies makes older npm versions crash with
@@ -61,7 +65,7 @@ Dropped on purpose; don't re-add these:
      - whether `logOn` still throws in `nextTick`.
    - If upstream fixes #432 or #441 itself, drop that patch and its tests, and update this doc.
 3. `package.json`: keep upstream's version, fields and dependencies. The only local addition is the
-   `"test": "npx --yes vitest@4 run"` script. Upstream has `package-lock=false`.
+   `"test": "npx --yes --legacy-peer-deps vitest@4 run"` script. Upstream has `package-lock=false`.
    In the workflow, keep upstream's jobs as they are and re-add the local `test` job if a merge drops it.
 4. Run `npm install`, `npm test`, and `npx eslint components tests`.
 5. Review `git diff origin/master patch-1 -- components`. It should contain only the patches from the table above.

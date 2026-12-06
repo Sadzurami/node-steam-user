@@ -56,7 +56,7 @@
 		"generate-enums": "node scripts/generate-enums.js",
 		"generate-protos": "node scripts/generate-protos.js",
 		"lint": "npx eslint . --ext .js,.jsx,.ts,.tsx",
-		"test": "npx --yes vitest@4 run"
+		"test": "npx --yes --legacy-peer-deps vitest@4 run"
 	},
 	"engines": {
 		"node": ">=14.0.0"
