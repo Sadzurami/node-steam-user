@@ -49,15 +49,11 @@ class SteamUserLogon extends SteamUserMachineAuth {
 		let alreadyConnectingError = new Error('Already attempting to log on, cannot log on again');
 		process.nextTick(async () => {
 			if (this.steamID) {
-				// workaround for https://github.com/DoctorMcKay/node-steam-user/issues/432
-				this.emit('error', alreadyLoggedOnError);
-				return;
+				throw alreadyLoggedOnError;
 			}
 
 			if (this._connecting) {
-				// workaround for https://github.com/DoctorMcKay/node-steam-user/issues/432
-				this.emit('error', alreadyConnectingError);
-				return;
+				throw alreadyConnectingError;
 			}
 
 			this.steamID = null;
@@ -82,7 +78,7 @@ class SteamUserLogon extends SteamUserMachineAuth {
 					}
 				}
 
-				let anonLogin = !details.accountName && !details.password && !details.refreshToken;
+				let anonLogin = !details.accountName && !details.refreshToken;
 
 				this._logOnDetails = {
 					account_name: details.accountName,
@@ -126,6 +122,7 @@ class SteamUserLogon extends SteamUserMachineAuth {
 			if (details.refreshToken) {
 				// If logging in with a refresh token, we need to make sure that no conflicting properties are set
 				let disallowedProps = [
+					'account_name',
 					'password',
 					'auth_code',
 					'two_factor_code'
@@ -174,7 +171,7 @@ class SteamUserLogon extends SteamUserMachineAuth {
 				}
 			}
 
-			let anonLogin = !this._logOnDetails.account_name && !this._logOnDetails.password && !this._logOnDetails.access_token;
+			let anonLogin = !this._logOnDetails.account_name && !this._logOnDetails.access_token;
 			let explicitlyRequestedAnonLogin = details !== true && details.anonymous;
 			if (explicitlyRequestedAnonLogin && !anonLogin) {
 				this._warn('Anonymous logon was requested but account details were specified; logging into specified individual user account');
@@ -212,8 +209,8 @@ class SteamUserLogon extends SteamUserMachineAuth {
 				}
 			});
 
-			// Machine auth token (only necessary if logging on with account name and password && email-based Steam Guard)
-			if (!anonLogin && !this._machineAuthToken && this._logOnDetails.account_name && this._logOnDetails.password) {
+			// Machine auth token (only necessary if logging on with account name and password)
+			if (!anonLogin && !this._machineAuthToken && this._logOnDetails.account_name) {
 				let tokenContent = this._logOnDetails._machineAuthToken || await this._readFile(this._getMachineAuthFilename());
 				if (tokenContent) {
 					this._machineAuthToken = tokenContent.toString('utf8').trim();
