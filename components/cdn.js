@@ -250,7 +250,7 @@ class SteamUserCDN extends SteamUserApps {
 
 			let manifestUrl = `${urlBase}/depot/${depotID}/manifest/${manifestID}/5${manifestRequestCode}${token}`;
 			this.emit('debug', `Downloading manifest from ${manifestUrl} (${vhost})`);
-			download(manifestUrl, vhost, async (err, res) => {
+			download(manifestUrl, vhost, this._getCdnProxyAgent(manifestUrl), async (err, res) => {
 				if (err) {
 					return reject(err);
 				}
@@ -334,7 +334,8 @@ class SteamUserCDN extends SteamUserApps {
 				token = (await this.getCDNAuthToken(appID, depotID, vhost)).token;
 			}
 
-			download(`${urlBase}/depot/${depotID}/chunk/${chunkSha1}${token}`, vhost, async (err, res) => {
+			let chunkUrl = `${urlBase}/depot/${depotID}/chunk/${chunkSha1}${token}`;
+			download(chunkUrl, vhost, this._getCdnProxyAgent(chunkUrl), async (err, res) => {
 				if (err) {
 					return reject(err);
 				}
@@ -575,10 +576,20 @@ class SteamUserCDN extends SteamUserApps {
 			});
 		});
 	}
+
+	/**
+	 * [Local patch] Route CDN downloads through the configured proxy so they don't leak DNS queries or the real IP.
+	 * @param {string} url
+	 * @returns {object|undefined}
+	 * @private
+	 */
+	_getCdnProxyAgent(url) {
+		return this._getProxyAgent(url.startsWith('https://'));
+	}
 }
 
 // Private functions
-function download(url, hostHeader, destinationFilename, callback) {
+function download(url, hostHeader, agent, destinationFilename, callback) {
 	if (typeof destinationFilename === 'function') {
 		callback = destinationFilename;
 		destinationFilename = null;
@@ -600,6 +611,7 @@ function download(url, hostHeader, destinationFilename, callback) {
 
 	let options = require('url').parse(url);
 	options.method = 'GET';
+	options.agent = agent;
 	options.headers = {
 		Host: hostHeader,
 		Accept: 'text/html,*/*;q=0.9',

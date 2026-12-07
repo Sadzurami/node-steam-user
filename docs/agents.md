@@ -19,6 +19,8 @@ Every patch is in `components/`. Find them with `grep -rn "Local patch\|issues/4
 | 1 | `components/friends.js` | The `EMsg.ClientPersonaState` handler is a no-op (`function() {}`). The original body is deleted, not commented out. | Works around [upstream #441](https://github.com/DoctorMcKay/node-steam-user/issues/441). Persona updates are never processed, cached in `client.users`, or emitted as `user` events. |
 | 2 | `components/09-logon.js`, `logOn()` | Inside the `process.nextTick(async () => …)` callback, the `Already logged on` / `Already attempting to log on` errors go to `this.emit('error', err); return;` instead of being thrown. | Works around [upstream #432](https://github.com/DoctorMcKay/node-steam-user/pull/432). A throw there becomes an unhandled rejection that kills the whole process, not just this client. |
 | 3 | `components/09-logon.js`, top of file plus `_doConnection()` | Process-wide shared CM list cache: `CM_LIST_CACHE`, `CM_LIST_CACHE_TTL` (60s), `CM_LIST_LOAD_STEP` (10), `getSharedCmList()`, `isEmptyCmList()`, `bumpSharedCmLoad()`. `_doConnection` calls `getSharedCmList(this, getCmListQueryString)` instead of `this._apiRequest(..., 'GetCMListForConnect', 1, query, 300)`. It also calls `bumpSharedCmLoad(cmListResponse, chosenServer)` right after `this._lastChosenCM = chosenServer;`. | Stops every bot or reconnect from sending its own `GetCMListForConnect` request. See the long comment block above `CM_LIST_CACHE` for the design: cache key, in-flight sharing, TTL, eviction on failure or empty list, and the `wtd_load` bump. |
+| 4 | `components/02-connection.js`, `_getProxyAgent()`; `README.md`, `socksProxy` option | `socksProxy` URLs starting with `socks5://` / `socks4://` (case-insensitive) are rewritten to `socks5h://` / `socks4a://` before being passed to `SocksProxyAgent`. `_getProxyAgent` also takes an optional `secure` argument (default `true`) that's forwarded to `StdLib.HTTP.getProxyAgent`. | DNS leak: `socks-proxy-agent` resolves hostnames locally for `socks5` and `socks4`, so lookups for `api.steampowered.com`, CM WebSocket hosts, etc. bypass the proxy. With `h`/`a`, the proxy resolves them. SOCKS4-only proxies without 4a support won't work anymore; the README's `socksProxy` section says so. |
+| 5 | `components/cdn.js`, `download()` plus `_getCdnProxyAgent()` | `download(url, hostHeader, agent, …)` takes an agent and sets `options.agent`. `getRawManifest` and `downloadChunk` pass `this._getCdnProxyAgent(url)`, which returns `this._getProxyAgent(url.startsWith('https://'))`. | DNS and IP leak: upstream CDN downloads use plain `http`/`https.request` and ignore `httpProxy` and `socksProxy`, so they resolve `*.steamcontent.com` locally and connect from the real IP. |
 
 Dropped on purpose; don't re-add these:
 
@@ -28,7 +30,7 @@ Dropped on purpose; don't re-add these:
 
 ## Tests
 
-- `tests/patches.test.js` covers all three patches. It uses Node's built-in test runner (`node:test` +
+- `tests/patches.test.js` covers patches 1-3, and `tests/dns-leak.test.js` covers patches 4-5. It uses Node's built-in test runner (`node:test` +
   `node:assert/strict`) and has no dependencies. Run it with `npm test`, which runs `node --test tests/*.test.js`.
   - Pass files, not the `tests/` directory: Node 22+ treats a directory argument as a module path.
   - `mock.timers` needs Node 20.4+ and prints an `ExperimentalWarning` on Node 20/22; that's expected. The library
@@ -41,13 +43,19 @@ Dropped on purpose; don't re-add these:
 - CI: the `test` job in `.github/workflows/lint-and-syntax-check.yml` is local. It runs `npm test` on Node 20, 22 and
   24 without a cache.
 - The tests call `SteamUser.prototype` methods on stub clients and don't touch the network.
+  - The DNS leak tests start a local target server, a fake SOCKS4a/5 proxy and a fake HTTP CONNECT proxy on
+    `127.0.0.1`, request the unresolvable `cdn.leak.invalid`, and record `dns.lookup` calls. Any local lookup fails
+    the test. The CDN tests make the target answer `/depot/*` with 404 and mock `setTimeout`, because `download()`
+    never clears its 10s idle timer.
   - The CM-list tests stop `_doConnection` right after a CM is chosen by making `_getProxyAgent` throw.
   - They set `_getCmListAttempts: 9` so that a failure emits `error` instead of scheduling a retry.
   - Each test gets a unique `localAddress` so that it uses its own cache entry.
 - If upstream renames any of these internals, update the stubs. The internals are `_doConnection`, `_apiRequest`,
-  `_getProxyAgent`, `_getCmListAttempts`, `_cleanupClosedConnection`, `_ttlCache`, `_lastChosenCM`, `_handlerManager`,
-  and `_processUserPersona`.
-- Sanity check: with `components/` reverted to upstream (`git stash push -- components`), 8 tests must fail. Restore
+  `_getProxyAgent`, `_getCdnProxyAgent`, `_getCmListAttempts`, `_cleanupClosedConnection`, `_ttlCache`, `_lastChosenCM`,
+  `_handlerManager`, and `_processUserPersona`. The CDN tests also rely on `getRawManifest` / `downloadChunk` calling
+  `getContentServers`, `getManifestRequestCode` and `getDepotDecryptionKey`.
+- Sanity check: with `components/` reverted to upstream (`git stash push -- components`), 19 tests must fail (8 in `patches.test.js`, 11 in
+  `dns-leak.test.js`). Restore
   with `git stash pop`.
 - `test/` is in upstream's `.gitignore`, so tests live in `tests/`. `tests/` and `docs/` are in `.npmignore`.
 
@@ -63,10 +71,13 @@ Dropped on purpose; don't re-add these:
      - how `chosenServer` is picked (it's still sorted by `wtd_load` and randomly chosen from the 5 lowest).
      - the retry and `No Steam servers available` handling.
      - whether `logOn` still throws in `nextTick`.
-   - If upstream fixes #432 or #441 itself, drop that patch and its tests, and update this doc.
+     - `_getProxyAgent` (patch 4) and the `download()` helper and its callers in `cdn.js` (patch 5). If a new CDN or HTTP
+       call site appears, make sure it gets a proxy agent too.
+     - the `socks-proxy-agent` version: if it changes, recheck which schemes resolve locally (`parseSocksProxy`).
+   - If upstream fixes #432, #441 or the DNS leaks itself, drop that patch and its tests, and update this doc.
 3. `package.json`: keep upstream's version, fields and dependencies. The only local addition is the
    `"test": "node --test tests/*.test.js"` script. Upstream has `package-lock=false`.
    In the workflow, keep upstream's jobs as they are and re-add the local `test` job if a merge drops it.
 4. Run `npm install`, `npm test`, and `npx eslint components tests`.
-5. Review `git diff origin/master patch-1 -- components`. It should contain only the patches from the table above.
+5. Review `git diff origin/master patch-1 -- components README.md`. It should contain only the patches from the table above.
 6. Commit the merge and any fixes, then push `patch-1`.

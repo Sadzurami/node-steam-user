@@ -274,7 +274,10 @@ Added in 4.0.0.
 
 ### socksProxy
 
-Specify a URL here to use a SOCKS proxy. SOCKS4, SOCKS4a, and SOCKS5 are supported.
+Specify a URL here to use a SOCKS proxy. SOCKS4a and SOCKS5 are supported.
+
+Hostnames are always resolved by the proxy, so DNS queries don't leak outside it. `socks5://` is treated as
+`socks5h://` and `socks4://` as `socks4a://`, so SOCKS4 proxies without SOCKS4a support won't work.
 
 Example: `socks5://x1234567:kNRLnUDG46@proxy-nl.privateinternetaccess.com:1080`
 

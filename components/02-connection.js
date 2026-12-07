@@ -75,17 +75,25 @@ class SteamUserConnection extends SteamUserEnums {
 		clearTimeout(this._reconnectForCloseDuringAuthTimeout);
 	}
 
-	_getProxyAgent() {
+	/**
+	 * @param {boolean} [secure=true] - Whether the destination connection will use TLS (only matters for httpProxy)
+	 * @returns {object|undefined}
+	 * @protected
+	 */
+	_getProxyAgent(secure = true) {
 		if (this.options.socksProxy && this.options.httpProxy) {
 			throw new Error('Cannot specify both socksProxy and httpProxy options');
 		}
 
 		if (this.options.socksProxy) {
-			return new SocksProxyAgent(this.options.socksProxy);
+			// [Local patch] socks-proxy-agent resolves hostnames locally for socks5:// and socks4://, which leaks DNS
+			// queries outside the proxy. Upgrade them to socks5h:// and socks4a:// so the proxy does the resolution.
+			let proxyUrl = this.options.socksProxy.replace(/^socks5:\/\//i, 'socks5h://').replace(/^socks4:\/\//i, 'socks4a://');
+			return new SocksProxyAgent(proxyUrl);
 		}
 
 		if (this.options.httpProxy) {
-			return StdLib.HTTP.getProxyAgent(true, this.options.httpProxy);
+			return StdLib.HTTP.getProxyAgent(secure, this.options.httpProxy);
 		}
 
 		return undefined;
