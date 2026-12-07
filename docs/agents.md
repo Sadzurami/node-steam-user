@@ -30,12 +30,14 @@ Dropped on purpose; don't re-add these:
 
 ## Tests
 
-- `tests/patches.test.js` covers patches 1-3, and `tests/dns-leak.test.js` covers patches 4-5. It uses Node's built-in test runner (`node:test` +
-  `node:assert/strict`) and has no dependencies. Run it with `npm test`, which runs `node --test tests/*.test.js`.
+- Each patch has its own test file: `tests/persona-updates.test.js` (patch 1), `tests/repeated-logon.test.js` (patch 2),
+  `tests/cm-list-cache.test.js` (patch 3), and `tests/dns-leak.test.js` (patches 4-5). Shared helpers are in
+  `tests/helpers.js`. They use Node's built-in test runner (`node:test` + `node:assert/strict`) and have no
+  dependencies. Run them with `npm test`, which runs `node --test tests/*.test.js`.
   - Pass files, not the `tests/` directory: Node 22+ treats a directory argument as a module path.
   - `mock.timers` needs Node 20.4+ and prints an `ExperimentalWarning` on Node 20/22; that's expected. The library
     itself still supports the upstream `engines` range.
-  - The file is CommonJS like the rest of the library, so Node doesn't warn about module type.
+  - The files are CommonJS like the rest of the library, so Node doesn't warn about module type.
 - Don't add test frameworks (or any other package) to `package.json`. Upstream CI caches `node_modules` under one fixed
   key (`Linux-node_modules`) for every Node version. Any change to the dependencies makes older npm versions crash
   with `Cannot read properties of null (reading 'edgesOut')` when they install on top of that cached copy, and the
@@ -54,9 +56,9 @@ Dropped on purpose; don't re-add these:
   `_getProxyAgent`, `_getCdnProxyAgent`, `_getCmListAttempts`, `_cleanupClosedConnection`, `_ttlCache`, `_lastChosenCM`,
   `_handlerManager`, and `_processUserPersona`. The CDN tests also rely on `getRawManifest` / `downloadChunk` calling
   `getContentServers`, `getManifestRequestCode` and `getDepotDecryptionKey`.
-- Sanity check: with `components/` reverted to upstream (`git stash push -- components`), 19 tests must fail (8 in `patches.test.js`, 11 in
-  `dns-leak.test.js`). Restore
-  with `git stash pop`.
+- Sanity check: with `components/` reverted to upstream (`git checkout origin/master -- components`), 19 tests must
+  fail (1 in `persona-updates.test.js`, 3 in `repeated-logon.test.js`, 4 in `cm-list-cache.test.js`, 11 in
+  `dns-leak.test.js`). Restore with `git checkout HEAD -- components`.
 - `test/` is in upstream's `.gitignore`, so tests live in `tests/`. `tests/` and `docs/` are in `.npmignore`.
 
 ## Updating after upstream changes

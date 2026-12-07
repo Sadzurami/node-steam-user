@@ -1,81 +1,11 @@
-// Tests for the local patches on this fork. See docs/agents.md.
+// Tests for the shared CM list cache patch (patch 3) on this fork. See docs/agents.md.
 
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 const {afterEach, describe, it, mock} = require('node:test');
-const {setImmediate} = require('node:timers/promises');
 
 const SteamUser = require('../index.js');
-const EMsg = require('../enums/EMsg.js');
-
-const assertErrorCall = (fn, message) => {
-	assert.equal(fn.mock.callCount(), 1);
-	assert.equal(fn.mock.calls[0].arguments.length, 1);
-	const [error] = fn.mock.calls[0].arguments;
-	assert.ok(error instanceof Error);
-	assert.equal(error.message, message);
-};
-
-describe('persona updates', () => {
-	it('ignores persona updates without processing, caching, or emitting them', async () => {
-		const {_handlerManager} = SteamUser.prototype;
-		const client = {
-			users: {},
-			_processUserPersona: mock.fn(async () => ({gameid: '322330'})),
-			_emitIdEvent: mock.fn(),
-			_addAppToCache: mock.fn()
-		};
-		const body = {
-			friends: [{friendid: '76561198000000000', gameid: '322330'}]
-		};
-
-		assert.equal(_handlerManager.hasHandler(EMsg.ClientPersonaState), true);
-		_handlerManager.emit(client, EMsg.ClientPersonaState, body);
-		await setImmediate();
-
-		assert.equal(client._processUserPersona.mock.callCount(), 0);
-		assert.deepEqual(client.users, {});
-		assert.equal(client._emitIdEvent.mock.callCount(), 0);
-		assert.equal(client._addAppToCache.mock.callCount(), 0);
-		assert.deepEqual(body.friends[0], {
-			friendid: '76561198000000000',
-			gameid: '322330'
-		});
-	});
-});
-
-describe('repeated logon', () => {
-	for (const {message, ...state} of [
-		{
-			steamID: '76561198000000000',
-			_connecting: false,
-			message: 'Already logged on, cannot log on again'
-		},
-		{
-			steamID: null,
-			_connecting: true,
-			message: 'Already attempting to log on, cannot log on again'
-		},
-		{
-			steamID: '76561198000000000',
-			_connecting: true,
-			message: 'Already logged on, cannot log on again'
-		}
-	]) {
-		it(`emits \`${message}\` without changing login state (connecting: ${state._connecting})`, async () => {
-			const client = Object.assign(new EventEmitter(), state);
-			const onError = mock.fn();
-			client.on('error', onError);
-
-			SteamUser.prototype.logOn.call(client, {anonymous: true});
-			await setImmediate();
-
-			assertErrorCall(onError, message);
-			assert.equal(client.steamID, state.steamID);
-			assert.equal(client._connecting, state._connecting);
-		});
-	}
-});
+const {assertErrorCall} = require('./helpers.js');
 
 const respond = (value) => () => Promise.resolve(value);
 

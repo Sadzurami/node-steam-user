@@ -52,7 +52,7 @@ jobs:
                 run: node index.js
 
     test:
-        # Local patches are covered by tests/patches.test.js. node:test mock timers need Node 20.4+.
+        # Local patches are covered by tests/*.test.js. node:test mock timers need Node 20.4+.
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != 'DoctorMcKay/node-steam-user'
         runs-on: ubuntu-latest
 
