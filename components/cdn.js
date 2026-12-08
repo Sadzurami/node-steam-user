@@ -579,6 +579,7 @@ class SteamUserCDN extends SteamUserApps {
 
 	/**
 	 * [Local patch] Route CDN downloads through the configured proxy so they don't leak DNS queries or the real IP.
+	 * See docs/patches.md#5-cdn-downloads-through-the-proxy.
 	 * @param {string} url
 	 * @returns {object|undefined}
 	 * @private

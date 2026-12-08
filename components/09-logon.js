@@ -21,46 +21,11 @@ const SteamUserMachineAuth = require('./08-machineauth.js');
 const PROTOCOL_VERSION = 65580;
 const PRIVATE_IP_OBFUSCATION_MASK = 0xbaadf00d;
 
-// [Local patch] Shared CM list cache.
-//
-// Why: stock steam-user calls ISteamDirectory/GetCMListForConnect before every connection attempt and caches the
-// result only per SteamUser instance. With many bots in one process, that means one Steam Web API request per bot
-// (and per reconnect), which is wasteful and invites rate limiting.
-//
-// What: one module-level Map shared by all SteamUser instances in the process.
-// - Key = outgoing connection + query: [socksProxy, httpProxy, localAddress, cmtype, cellid]. Bots behind different
-//   proxies / local addresses never share a list, because the CM list returned by Steam (and which CMs are reachable)
-//   depends on where the request comes from. This is deliberately NOT a "per egress IP" strategy (resolving which
-//   proxies share an IP has its own limitations and is out of scope); identical connection settings are the unit.
-// - Value = the request promise itself, stored as soon as the request starts. Bots that start at the same time
-//   await the same in-flight request instead of each sending their own.
-// - TTL = CM_LIST_CACHE_TTL, counted from a successful response. A timer evicts the entry, so the Map does not keep
-//   lists for proxies that are no longer used. The timer is unref'd so it never keeps the process alive.
-// - Failed requests and empty server lists are evicted immediately, so the next attempt asks Steam again.
-//   steam-user's own error handling (10 attempts with 1s delay, "No Steam servers available") is unchanged because
-//   the rejection / empty response is still handed back to _doConnection as before.
-// - steam-user's per-instance 300s _ttlCache is no longer used for this request (no cacheSeconds passed).
-//   Otherwise two caches with separate lifetimes would hold the same list: the bot that sent the request would keep
-//   reading its own copy instead of the shared entry, even after the shared entry had been refreshed. Its key also
-//   ignores the query string (cmtype/cellid).
+// [Local patch] Shared CM list cache, see docs/patches.md#3-shared-cm-list-cache.
 const CM_LIST_CACHE = new Map();
-// 1 minute. With steady logons this already cuts requests to about one per minute per key (instead of one per bot).
-// A longer TTL (e.g. steam-user's own 300s) would save a few more requests, but 1 minute is preferred because:
-// - a CM that went down leaves the shared list within a minute. steam-user blocks a CM that failed for one bot
-//   (CM_DQ_*, 2 min), but only for that bot, so other bots can still pick it until the entry expires;
-// - the wtd_load bumps (see CM_LIST_LOAD_STEP) are reset every minute, so a steady stream of logons needs ~5x the
-//   rate before bumps push bots onto the much busier CMs. A burst of simultaneous logons shares one list whatever
-//   the TTL is, so the TTL does not change that case.
+// 1 minute, see docs/patches.md#cache-ttl.
 const CM_LIST_CACHE_TTL = 1000 * 60;
-// Added to a CM's wtd_load in the shared list every time a client chooses it. steam-user picks randomly among the 5
-// CMs with the lowest wtd_load, so without this, every bot sharing a cached list would keep piling onto the same 5
-// CMs for the whole TTL. With it, the load bots add to a CM is reflected locally and later bots drift to the next
-// least-loaded CMs.
-// Why 10: in a live websockets list (50 CMs), the 8 least-loaded CMs had wtd_load ~17-23 and the next ones ~180+.
-// A step of 10 is bigger than the spread within that low group, so the CM that was just picked moves behind its
-// peers and bots rotate almost round-robin across the low group. Only after ~130 picks within one TTL would bots
-// reach the much busier CMs. A step of 1 barely changed the picks (simulated: 5 bots used 3.9 distinct CMs vs 3.4
-// without a bump). A step of 25+ pushes bots onto CMs that Steam itself reports as far busier.
+// Added to a chosen CM's wtd_load in the shared list, see docs/patches.md#load-bump.
 const CM_LIST_LOAD_STEP = 10;
 
 function getSharedCmList(client, query) {
@@ -101,9 +66,7 @@ function isEmptyCmList(res) {
 	return !res || !res.response || !res.response.serverlist || Object.keys(res.response.serverlist).length == 0;
 }
 
-// Mutates the shared (cached) response on purpose; _doConnection works on its own deep copy, so this only affects
-// clients that read the list afterwards. wtd_load arrives from VDF as a string; steam-user compares it with `-`, so a
-// number works the same way.
+// Mutates the shared (cached) response on purpose; _doConnection works on its own deep copy.
 function bumpSharedCmLoad(res, chosenServer) {
 	let server = Object.values(res.response.serverlist)
 		.find(s => s.type == chosenServer.type && s.endpoint == chosenServer.endpoint);
@@ -140,9 +103,8 @@ class SteamUserLogon extends SteamUserMachineAuth {
 		let alreadyLoggedOnError = new Error('Already logged on, cannot log on again');
 		let alreadyConnectingError = new Error('Already attempting to log on, cannot log on again');
 		process.nextTick(async () => {
-			// [Local patch] Emit 'error' instead of throwing, see https://github.com/DoctorMcKay/node-steam-user/pull/432.
-			// A throw inside this async nextTick callback becomes an unhandled promise rejection that callers cannot
-			// catch, so it would crash the whole process (and every other bot in it) instead of just this client.
+			// [Local patch] Emit 'error' instead of throwing (an unhandled rejection here would crash the process),
+			// see docs/patches.md#2-emit-error-instead-of-throwing-on-repeated-logon.
 			if (this.steamID) {
 				this.emit('error', alreadyLoggedOnError);
 				return;
@@ -390,8 +352,7 @@ class SteamUserLogon extends SteamUserMachineAuth {
 
 		let cmListResponse;
 		try {
-			// [Local patch] Shared, process-wide CM list instead of a per-instance request + 300s cache.
-			// See CM_LIST_CACHE at the top of this file for the reasoning.
+			// [Local patch] Shared, process-wide CM list, see docs/patches.md#3-shared-cm-list-cache.
 			cmListResponse = await getSharedCmList(this, getCmListQueryString);
 		} catch (ex) {
 			this.emit('debug', `GetCMListForConnect error: ${ex.message}`);
@@ -454,7 +415,6 @@ class SteamUserLogon extends SteamUserMachineAuth {
 		this._lastChosenCM = chosenServer;
 
 		// [Local patch] Make this choice visible to the next client sharing the cached list, so it prefers other CMs.
-		// See CM_LIST_LOAD_STEP at the top of this file.
 		bumpSharedCmLoad(cmListResponse, chosenServer);
 
 		switch (chosenServer.type) {

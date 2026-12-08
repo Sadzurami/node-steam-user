@@ -1052,7 +1052,8 @@ function processInviteToken(userSteamId, token) {
 
 // Handlers
 
-// Ignore persona updates to bypass https://github.com/DoctorMcKay/node-steam-user/issues/441.
+// [Local patch] Ignore persona updates to bypass https://github.com/DoctorMcKay/node-steam-user/issues/441,
+// see docs/patches.md#1-ignore-persona-updates.
 SteamUserBase.prototype._handlerManager.add(EMsg.ClientPersonaState, function() {});
 
 SteamUserBase.prototype._handlerManager.add(EMsg.ClientClanState, function(body) {

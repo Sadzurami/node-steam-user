@@ -12,13 +12,15 @@ upstream `master` plus a small set of local patches. Use this guide to re-apply 
 
 ## Patches
 
-Every patch is in `components/`. Find them with `grep -rn "Local patch\|issues/441" components`.
+Every patch is in `components/` and marked with a short `[Local patch]` comment that links to its section in
+[patches.md](./patches.md), which holds the full rationale and design notes. Find them with
+`grep -rn "Local patch" components`.
 
 | # | File | What | Why |
 |---|------|------|-----|
 | 1 | `components/friends.js` | The `EMsg.ClientPersonaState` handler is a no-op (`function() {}`). The original body is deleted, not commented out. | Works around [upstream #441](https://github.com/DoctorMcKay/node-steam-user/issues/441). Persona updates are never processed, cached in `client.users`, or emitted as `user` events. |
 | 2 | `components/09-logon.js`, `logOn()` | Inside the `process.nextTick(async () => …)` callback, the `Already logged on` / `Already attempting to log on` errors go to `this.emit('error', err); return;` instead of being thrown. | Works around [upstream #432](https://github.com/DoctorMcKay/node-steam-user/pull/432). A throw there becomes an unhandled rejection that kills the whole process, not just this client. |
-| 3 | `components/09-logon.js`, top of file plus `_doConnection()` | Process-wide shared CM list cache: `CM_LIST_CACHE`, `CM_LIST_CACHE_TTL` (60s), `CM_LIST_LOAD_STEP` (10), `getSharedCmList()`, `isEmptyCmList()`, `bumpSharedCmLoad()`. `_doConnection` calls `getSharedCmList(this, getCmListQueryString)` instead of `this._apiRequest(..., 'GetCMListForConnect', 1, query, 300)`. It also calls `bumpSharedCmLoad(cmListResponse, chosenServer)` right after `this._lastChosenCM = chosenServer;`. | Stops every bot or reconnect from sending its own `GetCMListForConnect` request. See the long comment block above `CM_LIST_CACHE` for the design: cache key, in-flight sharing, TTL, eviction on failure or empty list, and the `wtd_load` bump. |
+| 3 | `components/09-logon.js`, top of file plus `_doConnection()` | Process-wide shared CM list cache: `CM_LIST_CACHE`, `CM_LIST_CACHE_TTL` (60s), `CM_LIST_LOAD_STEP` (10), `getSharedCmList()`, `isEmptyCmList()`, `bumpSharedCmLoad()`. `_doConnection` calls `getSharedCmList(this, getCmListQueryString)` instead of `this._apiRequest(..., 'GetCMListForConnect', 1, query, 300)`. It also calls `bumpSharedCmLoad(cmListResponse, chosenServer)` right after `this._lastChosenCM = chosenServer;`. | Stops every bot or reconnect from sending its own `GetCMListForConnect` request. See [patches.md](./patches.md#3-shared-cm-list-cache) for the design: cache key, in-flight sharing, TTL, eviction on failure or empty list, and the `wtd_load` bump. |
 | 4 | `components/02-connection.js`, `_getProxyAgent()`; `README.md`, `socksProxy` option | `socksProxy` URLs starting with `socks5://` / `socks4://` (case-insensitive) are rewritten to `socks5h://` / `socks4a://` before being passed to `SocksProxyAgent`. `_getProxyAgent` also takes an optional `secure` argument (default `true`) that's forwarded to `StdLib.HTTP.getProxyAgent`. | DNS leak: `socks-proxy-agent` resolves hostnames locally for `socks5` and `socks4`, so lookups for `api.steampowered.com`, CM WebSocket hosts, etc. bypass the proxy. With `h`/`a`, the proxy resolves them. SOCKS4-only proxies without 4a support won't work anymore; the README's `socksProxy` section says so. |
 | 5 | `components/cdn.js`, `download()` plus `_getCdnProxyAgent()` | `download(url, hostHeader, agent, …)` takes an agent and sets `options.agent`. `getRawManifest` and `downloadChunk` pass `this._getCdnProxyAgent(url)`, which returns `this._getProxyAgent(url.startsWith('https://'))`. | DNS and IP leak: upstream CDN downloads use plain `http`/`https.request` and ignore `httpProxy` and `socksProxy`, so they resolve `*.steamcontent.com` locally and connect from the real IP. |
 
@@ -67,7 +69,7 @@ Dropped on purpose; don't re-add these:
 2. If there are conflicts, they're almost always in `components/09-logon.js` (`logOn` or `_doConnection`) or in
    `components/friends.js` (the `ClientPersonaState` handler).
    - Take upstream's version of the surrounding code, then re-apply the patch from the table above.
-   - Keep the `[Local patch]` comments.
+   - Keep the `[Local patch]` comments and their `docs/patches.md` links.
    - Watch for these upstream changes:
      - the `GetCMListForConnect` call or its query fields (`cmtype`, `cellid`). If query fields change, update the cache key in `getSharedCmList`.
      - how `chosenServer` is picked (it's still sorted by `wtd_load` and randomly chosen from the 5 lowest).
@@ -76,7 +78,7 @@ Dropped on purpose; don't re-add these:
      - `_getProxyAgent` (patch 4) and the `download()` helper and its callers in `cdn.js` (patch 5). If a new CDN or HTTP
        call site appears, make sure it gets a proxy agent too.
      - the `socks-proxy-agent` version: if it changes, recheck which schemes resolve locally (`parseSocksProxy`).
-   - If upstream fixes #432, #441 or the DNS leaks itself, drop that patch and its tests, and update this doc.
+   - If upstream fixes #432, #441 or the DNS leaks itself, drop that patch and its tests, and update this doc and `patches.md`.
 3. `package.json`: keep upstream's version, fields and dependencies. The only local addition is the
    `"test": "node --test tests/*.test.js"` script. Upstream has `package-lock=false`.
    In the workflow, keep upstream's jobs as they are and re-add the local `test` job if a merge drops it.

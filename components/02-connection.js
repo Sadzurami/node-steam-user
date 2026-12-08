@@ -86,8 +86,8 @@ class SteamUserConnection extends SteamUserEnums {
 		}
 
 		if (this.options.socksProxy) {
-			// [Local patch] socks-proxy-agent resolves hostnames locally for socks5:// and socks4://, which leaks DNS
-			// queries outside the proxy. Upgrade them to socks5h:// and socks4a:// so the proxy does the resolution.
+			// [Local patch] Upgrade to socks5h:// / socks4a:// so the proxy resolves hostnames (no DNS leak),
+			// see docs/patches.md#4-socks-proxy-dns-leak.
 			let proxyUrl = this.options.socksProxy.replace(/^socks5:\/\//i, 'socks5h://').replace(/^socks4:\/\//i, 'socks4a://');
 			return new SocksProxyAgent(proxyUrl);
 		}
