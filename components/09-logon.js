@@ -27,6 +27,8 @@ const CM_LIST_CACHE = new Map();
 const CM_LIST_CACHE_TTL = 1000 * 60;
 // Added to a chosen CM's wtd_load in the shared list, see docs/patches.md#load-bump.
 const CM_LIST_LOAD_STEP = 10;
+// [Local patch] Min. remaining refresh token lifetime (10 minutes), see docs/patches.md#6-refresh-token-expiry-check.
+const REFRESH_TOKEN_MIN_LIFETIME = 1000 * 60 * 10;
 
 function getSharedCmList(client, query) {
 	let key = JSON.stringify([
@@ -227,6 +229,19 @@ class SteamUserLogon extends SteamUserMachineAuth {
 				// After we log on, we should attempt to renew this refresh token if requested
 				if (this.options.renewRefreshTokens) {
 					this._shouldAttemptRefreshTokenRenewal = true;
+				}
+			}
+
+			// [Local patch] Refuse refresh tokens that are expired or about to expire (also on auto-relogon),
+			// see docs/patches.md#6-refresh-token-expiry-check.
+			if (this._logOnDetails.access_token) {
+				let {exp} = Helpers.decodeJwt(this._logOnDetails.access_token);
+				if (typeof exp == 'number' && exp * 1000 - Date.now() < REFRESH_TOKEN_MIN_LIFETIME) {
+					let err = new Error('Refresh token is expired');
+					err.eresult = EResult.Expired;
+					this._connecting = false;
+					this.emit('error', err);
+					return;
 				}
 			}
 

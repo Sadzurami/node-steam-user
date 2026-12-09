@@ -100,3 +100,20 @@ Upstream CDN downloads use plain `http`/`https.request` and ignore `httpProxy` a
 `*.steamcontent.com` locally and connect from the real IP. `download(url, hostHeader, agent, …)` now takes an agent
 and sets `options.agent`. `getRawManifest` and `downloadChunk` pass `this._getCdnProxyAgent(url)`, which returns
 `this._getProxyAgent(url.startsWith('https://'))`.
+
+## 6. Refresh token expiry check
+
+`components/09-logon.js`: `REFRESH_TOKEN_MIN_LIFETIME` and its check in `logOn()`.
+
+Upstream (and `steam-session`) decode the refresh token JWT but never look at `exp`. An expired token is sent to the
+CM anyway, and the failure only shows up as a generic logon error from Steam. Auto-relogon (`logOn(true)`) reuses the
+saved token, so it can keep retrying with a token that is already dead.
+
+The check runs inside the `process.nextTick` callback, right after the `details.refreshToken` validation. It checks
+`this._logOnDetails.access_token` (where steam-user stores the refresh token), so both new logons and `logOn(true)`
+are covered. If the token has an `exp` claim that is less than `REFRESH_TOKEN_MIN_LIFETIME` (10 minutes) away, logon
+stops: `_connecting` is reset and an `error` is emitted with `eresult = EResult.Expired`.
+It's emitted rather than thrown for the same reason as patch 2. Tokens without `exp` aren't checked.
+
+The 10-minute margin leaves room for the post-logon work that uses the token (`renewRefreshTokens` renewal and
+`webLogOn()`), so a token doesn't expire halfway through logging on.
