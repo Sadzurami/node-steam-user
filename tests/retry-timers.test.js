@@ -9,7 +9,7 @@ const WS13 = require('websocket13');
 
 const TCPConnection = require('../components/connection_protocols/tcp.js');
 const EResult = require('../enums/EResult.js');
-const {FakeWebSocket, advance, assertErrorCall, createClient, settle} = require('./helpers.js');
+const {FakeWebSocket, advance, assertErrorCall, createClient, makeToken, settle} = require('./helpers.js');
 
 const BACKOFF_DELAYS = [1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000];
 
@@ -257,11 +257,9 @@ describe('retry timers', () => {
 		let rejectCookies;
 
 		const startWebLogOn = () => {
-			const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
-			const payload = {iss: 'steam', sub: '76561198000000001', aud: ['client', 'web', 'renew', 'derive']};
 			const client = create();
 			setLoggedOn(client);
-			client._logOnDetails = {access_token: `${encode({alg: 'EdDSA', typ: 'JWT'})}.${encode(payload)}.sig`};
+			client._logOnDetails = {access_token: makeToken('76561198000000001')};
 			client.webLogOn();
 			// Only retries are counted. A real one would throw while logged off, as an unhandled rejection.
 			return {client, retry: mock.method(client, 'webLogOn', () => {})};

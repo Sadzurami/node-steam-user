@@ -124,6 +124,9 @@ class SteamUserLogon extends SteamUserMachineAuth {
 			this._connecting = true;
 			this._loggingOff = false;
 
+			// [Local patch] Stops an earlier logon that's still in progress, see docs/patches.md#10-connection-attempts.
+			let attempt = this._connectionAttempt = {};
+
 			if (details !== true) {
 				// We're not logging on with saved details
 				details = details || {};
@@ -291,6 +294,11 @@ class SteamUserLogon extends SteamUserMachineAuth {
 				}
 			}
 
+			// [Local patch] logOff() and logOn() were called while we read the files, see docs/patches.md#10-connection-attempts.
+			if (this._connectionAttempt != attempt) {
+				return;
+			}
+
 			delete this._logOnDetails._machineAuthToken;
 
 			// Machine ID
@@ -326,6 +334,9 @@ class SteamUserLogon extends SteamUserMachineAuth {
 	 * @private
 	 */
 	async _doConnection() {
+		// [Local patch] Only the latest attempt may open a connection, see docs/patches.md#10-connection-attempts.
+		let attempt = this._connectionAttempt = {};
+
 		let thisProtocol = this.options.protocol;
 
 		if (this.options.webCompatibilityMode) {
@@ -372,8 +383,8 @@ class SteamUserLogon extends SteamUserMachineAuth {
 		} catch (ex) {
 			this.emit('debug', `GetCMListForConnect error: ${ex.message}`);
 
-			if (this._connectionClosed) {
-				// logOff() was already called
+			if (this._connectionClosed || this._connectionAttempt != attempt) {
+				// logOff() was already called, maybe followed by another logOn()
 				return;
 			}
 
@@ -388,8 +399,8 @@ class SteamUserLogon extends SteamUserMachineAuth {
 			return;
 		}
 
-		if (this._connectionClosed) {
-			// logOff() was already called
+		if (this._connectionClosed || this._connectionAttempt != attempt) {
+			// logOff() was already called, maybe followed by another logOn()
 			return;
 		}
 
@@ -861,11 +872,26 @@ class SteamUserLogon extends SteamUserMachineAuth {
 							// that cookie without making another request.
 							let session = this._getLoginSession();
 							session.refreshToken = this._logOnDetails.access_token;
-							let renewed = await session.renewRefreshToken();
+
+							// [Local patch] A failed renewal must not end the logon (or the process),
+							// see docs/patches.md#9-refresh-token-renewal.
+							let connection = this._connection;
+							let renewed = false;
+							try {
+								renewed = await session.renewRefreshToken();
+							} catch (ex) {
+								this.emit('debug', `Failed to renew refresh token: ${ex.message}`);
+							}
+
 							this.emit('debug', `Attempted to renew refresh token, success = ${renewed}`);
 							if (renewed) {
 								this._logOnDetails.access_token = session.refreshToken;
 								this.emit('refreshToken', session.refreshToken);
+							}
+
+							// [Local patch] We disconnected during the renewal, and may even have reconnected since.
+							if (!this.steamID || this._loggingOff || this._connection != connection) {
+								return;
 							}
 						}
 

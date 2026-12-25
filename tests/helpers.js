@@ -20,6 +20,13 @@ exports.assertErrorCall = (fn, message) => {
 	assert.equal(error.message, message);
 };
 
+// An unsigned refresh token without `exp`, so it never counts as expired.
+exports.makeToken = (steamId, claims) => {
+	const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+	const payload = {iss: 'steam', sub: steamId, aud: ['client', 'web', 'renew', 'derive'], ...claims};
+	return `${encode({alg: 'EdDSA', typ: 'JWT'})}.${encode(payload)}.sig`;
+};
+
 // Stands in for websocket13's WebSocket. Tests decide when it connects or fails.
 exports.FakeWebSocket = class FakeWebSocket extends EventEmitter {
 	// Every socket opened so far. Tests replace this array before each test.

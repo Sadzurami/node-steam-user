@@ -173,8 +173,6 @@ alive, so cancelling those too would delay the process exit after every `logOff(
 ### Known limitations
 
 - `logOff()` called in the same tick as `logOn()` has no effect, because `logOn()` starts on the next tick.
-- `logOff()` followed by `logOn()` while the CM list request is still pending opens two connections. `logOn()` clears
-  `_connectionClosed`, so the first `_doConnection()` carries on as well once the list arrives.
 
 ## 8. Retry timers
 
@@ -238,3 +236,41 @@ too.
 | CDN downloads, CM pings, job and request timeouts              | They only fail the request, nothing is retried.                         |
 
 The backoff has no random jitter, so bots that lose the same connection at the same moment also retry at the same moment.
+
+## 9. Refresh token renewal
+
+`components/09-logon.js`, `_handleLogOnResponse()`, case `EResult.OK`. Only affects `renewRefreshTokens: true`.
+
+Upstream awaits `session.renewRefreshToken()` without catching errors, and calls `webLogOn()` and starts the heartbeats
+after it. If Steam answers the renewal with an error (e.g. `ServiceUnavailable`), that's an unhandled rejection, which
+ends the process.
+
+- **A failed renewal** is now logged as `debug`, and the logon continues with the current token. The renewal isn't
+  retried; the next `logOn()` with a refresh token tries again. Only the renewal itself is inside the `try`, so errors
+  thrown by `refreshToken` event handlers aren't swallowed.
+- **If the client disconnected during the renewal**, neither `webLogOn()` nor the heartbeats are started. `webLogOn()`
+  throws without a `steamID`, which is the same unhandled rejection. Checking `steamID` isn't enough:
+  - after a new logon it's set again. The old handler would start a second heartbeat interval, and the first one could
+    no longer be cleared. So the connection must also still be the one from before the renewal.
+  - after `logOff()` it stays set until Steam confirms, so `_loggingOff` is checked too.
+- **A token that was renewed anyway** is still saved and emitted as `refreshToken` after a disconnect, because the old
+  one is no longer valid.
+
+## 10. Connection attempts
+
+`components/09-logon.js`, `logOn()` and `_doConnection()`.
+
+`logOff()` can't interrupt a logon that is waiting for its files or for the CM list. It sets `_connectionClosed`, which
+`_doConnection()` checks once the list has arrived. But a `logOn()` right after `logOff()` clears that flag again, so both
+logons carried on and each opened a connection. If the first list request failed, its retry opened the second one, and a
+failure of a shared request (patch 3) counted twice towards the limit of 10 attempts.
+
+`_connectionAttempt` holds a new object for every attempt. Code that waited compares it with its own and stops if it's no
+longer the latest. It's replaced in two places:
+
+- **At the start of `_doConnection()`**, which covers retries as well.
+- **In `logOn()`, before it reads its files.** Otherwise the old attempt would still be the latest until the new logon
+  gets to `_doConnection()`, and would connect if the list arrives in the meantime. `logOn()` also checks it after reading
+  the files, for a `logOff()` and `logOn()` during that time.
+
+`_connectionClosed` is still needed for a `logOff()` without another `logOn()`.

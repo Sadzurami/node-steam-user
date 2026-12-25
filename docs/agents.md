@@ -26,6 +26,8 @@ Every patch is in `components/` (patch 8 also removes two lines from `index.js`)
 | 6 | `components/09-logon.js`, `REFRESH_TOKEN_MIN_LIFETIME` plus `logOn()` | Inside the `process.nextTick` callback, right after the `details.refreshToken` validation block, the effective token (`this._logOnDetails.access_token`, so `logOn(true)` relogons are covered too) is decoded. If `exp` is less than 10 minutes away, logon stops with `this._connecting = false; this.emit('error', err); return;`. `err.eresult` is `EResult.Expired`. | Upstream never checks `exp`. An expired token is sent to the CM anyway, and auto-relogon keeps retrying with it. See [patches.md](./patches.md#6-refresh-token-expiry-check). |
 | 7 | `components/02-connection.js`, `_handleConnectionClose()` and `_cleanupClosedConnection()` | `_cleanupClosedConnection` also clears `_logonMsgTimeout`, and cancels and deletes `_loginSession` if password auth is still in progress (`_logOnDetails.password` is set). When the connection closes before logon, the retry sets `_connecting = true` and `_connectionClosed = false` before calling `_doConnection()`. | Upstream, `logOff()` while waiting for the logon response logs back in 6s later, and a connection dropped before logon is never retried, so the client hangs. After `logOff()` during password auth, the old login session carries on and can log back in or break the next logon. Keep all three parts together; see [patches.md](./patches.md#7-logon-timers). |
 | 8 | `components/02-connection.js`, `_handleConnectionClose()`, `_handleConnectionTimeout()`, `_cancelReconnectTimers()`; `components/connection_protocols/tcp.js` and `websocket.js`, `timeout` handlers; `components/09-logon.js`, `_doConnection()`; `components/07-web.js`, `webLogOn()`; `components/apps.js`, `_resetChangelistUpdateTimer()` | The retry after a connection closes before logon uses `_exponentialBackoff('logOn', 1000, 60000)`, and `_reconnectForCloseDuringAuthTimeout` is removed (also from `index.js` and `_handleLogOnResponse`). The `timeout` handlers call `_handleConnectionTimeout(this)`, which retries immediately until `_connectTimeout` reaches 10s, then calls `_handleConnectionClose()`. The CM list retry is `_exponentialBackoff('cmList', 1000, 1000)`, cancelled in `_cancelReconnectTimers`. `webLogOn()` isn't retried and the changelist timer isn't started without a `steamID`. | Retries before logon ignore `autoRelogin` and never give up, so during an outage every bot reconnected every 1-10s. The other three retries outlived the connection: a second socket, an unhandled rejection, and PICS polling after `logOff()`. See [patches.md](./patches.md#8-retry-timers), including the timers that were left alone. |
+| 9 | `components/09-logon.js`, `_handleLogOnResponse()`, case `EResult.OK` | `await session.renewRefreshToken()` is in a `try`/`catch` that logs the error as `debug`. After the renewal block, the handler returns before `webLogOn()` and the heartbeats if `!this.steamID`, `this._loggingOff`, or `this._connection` is no longer the connection from before the `await`. | With `renewRefreshTokens`, an error from Steam became an unhandled rejection that ended the process. So did disconnecting during the renewal, because `webLogOn()` throws while logged off. See [patches.md](./patches.md#9-refresh-token-renewal). |
+| 10 | `components/09-logon.js`, `logOn()` and `_doConnection()` | Both set `let attempt = this._connectionAttempt = {}`: `logOn()` right after `_loggingOff = false`, `_doConnection()` at the start. They stop if `_connectionAttempt` has changed: `logOn()` after its last file read, `_doConnection()` next to both `_connectionClosed` checks. | `logOff()` followed by `logOn()` while the first logon waited for its files or the CM list opened two connections. Keep both assignments; see [patches.md](./patches.md#10-connection-attempts). |
 
 Dropped on purpose; don't re-add these:
 
@@ -37,8 +39,9 @@ Dropped on purpose; don't re-add these:
 
 - Each patch has its own test file: `tests/persona-updates.test.js` (patch 1), `tests/repeated-logon.test.js` (patch 2),
   `tests/cm-list-cache.test.js` (patch 3), `tests/dns-leak.test.js` (patches 4-5),
-  `tests/refresh-token-expiry.test.js` (patch 6), `tests/logon-timers.test.js` (patch 7), and
-  `tests/retry-timers.test.js` (patch 8). Shared helpers are in `tests/helpers.js`. They use Node's built-in test runner (`node:test` + `node:assert/strict`) and have no
+  `tests/refresh-token-expiry.test.js` (patch 6), `tests/logon-timers.test.js` (patch 7),
+  `tests/retry-timers.test.js` (patch 8), `tests/token-renewal.test.js` (patch 9), and
+  `tests/connection-attempts.test.js` (patch 10). Shared helpers are in `tests/helpers.js`. They use Node's built-in test runner (`node:test` + `node:assert/strict`) and have no
   dependencies. Run them with `npm test`, which runs `node --test tests/*.test.js`.
   - Pass files, not the `tests/` directory: Node 22+ treats a directory argument as a module path.
   - `mock.timers` needs Node 20.4+ and prints an `ExperimentalWarning` on Node 20/22; that's expected. The library
@@ -50,7 +53,7 @@ Dropped on purpose; don't re-add these:
   `syntax-check` job fails. Keeping the dependencies identical to upstream avoids that.
 - CI: the `test` job in `.github/workflows/lint-and-syntax-check.yml` is local. It runs `npm test` on Node 20, 22 and
   24 without a cache.
-- The tests call `SteamUser.prototype` methods on stub clients (the logon and retry timer tests use real `SteamUser` instances)
+- The tests call `SteamUser.prototype` methods on stub clients (the tests for patches 7-10 use real `SteamUser` instances)
   and don't touch the network.
   - The DNS leak tests start a local target server, a fake SOCKS4a/5 proxy and a fake HTTP CONNECT proxy on
     `127.0.0.1`, request the unresolvable `cdn.leak.invalid`, and record `dns.lookup` calls. Any local lookup fails
@@ -59,18 +62,21 @@ Dropped on purpose; don't re-add these:
   - The CM-list tests stop `_doConnection` right after a CM is chosen by making `_getProxyAgent` throw.
   - They set `_getCmListAttempts: 9` so that a failure emits `error` instead of scheduling a retry.
   - Each test gets a unique `localAddress` so that it uses its own cache entry.
-  - The logon and retry timer tests replace `WebSocket` in `websocket13` with a fake and stub `_apiRequest` to return a
+  - The tests for patches 7-10 replace `WebSocket` in `websocket13` with a fake and stub `_apiRequest` to return a
     CM list (`FakeWebSocket` and `createClient` in `tests/helpers.js`). They count opened sockets while `mock.timers`
     advances the time.
+  - The token renewal tests mock `renewRefreshToken` and `getWebCookies` of `steam-session`'s `LoginSession`, and call
+    `_handleLogOnResponse` directly. The connection attempt tests hold back `_apiRequest` and `_readFiles`.
 - If upstream renames any of these internals, update the stubs. The internals are `_doConnection`, `_apiRequest`,
   `_getProxyAgent`, `_getCdnProxyAgent`, `_getCmListAttempts`, `_cleanupClosedConnection`, `_ttlCache`, `_lastChosenCM`,
   `_handlerManager`, `_processUserPersona`, `_connecting`, `_connectTimeout`, `_disconnect`, `_handleLogOnResponse`,
-  `_getChangelistUpdate`, and `TCPConnection`'s `_setupStream`. The CDN tests also rely on `getRawManifest` / `downloadChunk` calling
-  `getContentServers`, `getManifestRequestCode` and `getDepotDecryptionKey`, and the logon and retry timer
-  tests on `connection_protocols/websocket.js` creating its socket with `new WS13.WebSocket(…)`.
-- Sanity check: with `components/` reverted to upstream (`git checkout origin/master -- components`), 46 tests must
+  `_getChangelistUpdate`, `_readFiles`, and `TCPConnection`'s `_setupStream`. The CDN tests also rely on `getRawManifest` / `downloadChunk` calling
+  `getContentServers`, `getManifestRequestCode` and `getDepotDecryptionKey`, and the tests for
+  patches 7-10 on `connection_protocols/websocket.js` creating its socket with `new WS13.WebSocket(…)`.
+- Sanity check: with `components/` reverted to upstream (`git checkout origin/master -- components`), 56 tests must
   fail (1 in `persona-updates.test.js`, 3 in `repeated-logon.test.js`, 4 in `cm-list-cache.test.js`, 11 in
-  `dns-leak.test.js`, 3 in `refresh-token-expiry.test.js`, 9 in `logon-timers.test.js`, 15 in `retry-timers.test.js`).
+  `dns-leak.test.js`, 3 in `refresh-token-expiry.test.js`, 9 in `logon-timers.test.js`, 15 in `retry-timers.test.js`,
+  5 in `token-renewal.test.js`, 5 in `connection-attempts.test.js`). Commit or stash your changes first.
   Restore with `git checkout HEAD -- components`.
 - `test/` is in upstream's `.gitignore`, so tests live in `tests/`. `tests/` and `docs/` are in `.npmignore`.
 
@@ -95,7 +101,10 @@ Dropped on purpose; don't re-add these:
        `_logOnDetails.password` is still deleted once password auth succeeds (patch 7).
      - new `setTimeout` calls that retry something, new uses of `_reconnectForCloseDuringAuthTimeout`, and where the
        `logOn` backoff is reset (patch 8).
-   - If upstream fixes #432, #441, the DNS leaks, the logon timers or the retry timers itself, drop that patch and its tests, and update this doc and `patches.md`.
+     - what `_handleLogOnResponse` does after the token renewal: anything new there is skipped if the client disconnected
+       (patch 9).
+     - new `await`s in `logOn` or `_doConnection`: check `_connectionAttempt` after them (patch 10).
+   - If upstream fixes #432, #441, the DNS leaks, the logon timers, the retry timers, the token renewal or the double connection itself, drop that patch and its tests, and update this doc and `patches.md`.
 3. `package.json`: keep upstream's version, fields and dependencies. The only local addition is the
    `"test": "node --test tests/*.test.js"` script. Upstream has `package-lock=false`.
    In the workflow, keep upstream's jobs as they are and re-add the local `test` job if a merge drops it.

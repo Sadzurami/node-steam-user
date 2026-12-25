@@ -6,7 +6,7 @@ const {LoginSession} = require('steam-session');
 const WS13 = require('websocket13');
 
 const EMsg = require('../enums/EMsg.js');
-const {FakeWebSocket, advance, createClient, settle} = require('./helpers.js');
+const {FakeWebSocket, advance, createClient, makeToken, settle} = require('./helpers.js');
 
 let sockets;
 
@@ -115,11 +115,6 @@ describe('logon timers', () => {
 	}
 
 	describe('password auth', () => {
-		const makeToken = (steamId) => {
-			const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
-			const payload = {iss: 'steam', sub: steamId, aud: ['client', 'web', 'renew', 'derive']};
-			return `${encode({alg: 'EdDSA', typ: 'JWT'})}.${encode(payload)}.sig`;
-		};
 		const firstToken = makeToken('76561198000000001');
 		const secondToken = makeToken('76561198000000002');
 
