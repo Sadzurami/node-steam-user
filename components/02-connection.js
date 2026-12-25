@@ -47,7 +47,13 @@ class SteamUserConnection extends SteamUserEnums {
 			// a logon response. In that case, we'll cancel this timeout when we handle the logon response.
 			// This isn't an issue in the reverse case, since a handled logon response will tear down the connection and
 			// remove all listeners.
-			this._reconnectForCloseDuringAuthTimeout = setTimeout(() => this._doConnection(), 1000);
+			this._reconnectForCloseDuringAuthTimeout = setTimeout(() => {
+				// [Local patch] _cleanupClosedConnection() set these as if logOff() was called, which would stop the retry,
+				// see docs/patches.md#7-logon-timers.
+				this._connecting = true;
+				this._connectionClosed = false;
+				this._doConnection();
+			}, 1000);
 		} else {
 			// connection closed while we were connected; fire logoff
 			this._handleLogOff(EResult.NoConnection, 'NoConnection');
@@ -60,6 +66,14 @@ class SteamUserConnection extends SteamUserEnums {
 
 		this._cancelReconnectTimers(true);
 		clearInterval(this._heartbeatInterval);
+		// [Local patch] Otherwise logOff() before the logon response logs back in, see docs/patches.md#7-logon-timers.
+		clearTimeout(this._logonMsgTimeout);
+
+		// [Local patch] Stop password auth that's still in progress, see docs/patches.md#login-session.
+		if (this._loginSession && this._logOnDetails.password) {
+			this._loginSession.cancelLoginAttempt();
+			delete this._loginSession;
+		}
 
 		this._connectionClosed = true;
 

@@ -117,3 +117,58 @@ It's emitted rather than thrown for the same reason as patch 2. Tokens without `
 
 The 10-minute margin leaves room for the post-logon work that uses the token (`renewRefreshTokens` renewal and
 `webLogOn()`), so a token doesn't expire halfway through logging on.
+
+## 7. Logon timers
+
+`components/02-connection.js`, `_handleConnectionClose()` and `_cleanupClosedConnection()`.
+
+Fixes two upstream bugs, plus a related one with password logons (see [Login session](#login-session)). All of them are
+independent of `autoRelogin`:
+
+- **`logOff()` while waiting for the logon response logged back in.** `_sendLogOn()` starts the 5s `_logonMsgTimeout`,
+  and only `_handleLogOnResponse()` cleared it. After `logOff()` it still fired and queued a new logon.
+  `_cleanupClosedConnection()` now clears it too.
+- **A connection dropped before logon was never retried.** `_handleConnectionClose()` schedules `_doConnection()` in 1s,
+  but `_cleanupClosedConnection()` has already set `_connectionClosed`. `_doConnection()` took that for a `logOff()` and
+  returned, with no retry and no `error` event. The retry timer now resets the flag and sets `_connecting`, so a
+  `logOn()` during the retry is rejected as usual. This is safe because `logOff()` cancels the timer, and a later
+  `logOff()` sets the flag again.
+
+The two fixes belong together. The stray `_logonMsgTimeout` was the only thing that recovered from a connection dropped
+after the logon message was sent, so clearing it without fixing the retry leaves that case hanging.
+
+Sockets opened:
+
+| Scenario                                       | Upstream    | Patched             |
+| ---------------------------------------------- | ----------- | ------------------- |
+| `logOff()` while the logon response is pending | 2 (bug)     | 1                   |
+| Dropped once before the socket connects        | 1 (bug)     | 2, retried after 1s |
+| Dropped once after the logon message is sent   | 2, after 6s | 2, after 1s         |
+| Dropped, then `logOff()` during the 1s wait    | 1           | 1                   |
+| Logon response never arrives                   | 2, after 6s | 2, after 6s         |
+
+### Login session
+
+With `accountName` + `password`, the connection can also close while `steam-session` is still authenticating. Upstream
+only drops its reference to `_loginSession` on the next `logOn()` and never cancels it, so the old session keeps polling,
+even over the next connection:
+
+- **After `logOff()`**, the session's 30s timeout is handled as a `ServiceUnavailable` logon response, and the client
+  logs back in.
+- **After `logOff()` and a new `logOn()`**, that timeout disconnects the new logon, even if it has already succeeded. If
+  the old login gets approved instead, its token replaces the new one, so the client can end up on the wrong account.
+- **When a dropped connection is retried**, `logOn()` isn't involved, so `_performPasswordAuth()` would run again on the
+  old session. If that session hadn't started yet, its `authenticated` event is handled twice. That sends two logon
+  messages and starts two `_logonMsgTimeout` timers, but only the last one can be cleared. The other fires 5s later and
+  disconnects the client that has just logged on, without a `disconnected` event. If the session had already started,
+  `startWithCredentials()` throws and the retry is wasted.
+
+So `_cleanupClosedConnection()`, which runs in all of these cases, cancels and deletes the session.
+
+It only does that while `_logOnDetails.password` is set, which means password auth hasn't finished. Clients that are
+logged on also have a login session, for web cookies. `cancelLoginAttempt()` starts a 2s timer that keeps the process
+alive, so cancelling those too would delay the process exit after every `logOff()`.
+
+### Known limitations
+
+- `logOff()` called in the same tick as `logOn()` has no effect, because `logOn()` starts on the next tick.
