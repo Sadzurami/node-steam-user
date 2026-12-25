@@ -1,91 +1,23 @@
 // Tests for the logon timers patch (patch 7) on this fork. See docs/agents.md.
 
 const assert = require('node:assert/strict');
-const {EventEmitter} = require('node:events');
 const {afterEach, beforeEach, describe, it, mock} = require('node:test');
-const {setImmediate} = require('node:timers/promises');
 const {LoginSession} = require('steam-session');
 const WS13 = require('websocket13');
 
-const SteamUser = require('../index.js');
 const EMsg = require('../enums/EMsg.js');
-
-const PROTO_MASK = 0x80000000;
+const {FakeWebSocket, advance, createClient, settle} = require('./helpers.js');
 
 let sockets;
-
-// Stands in for websocket13's WebSocket. Tests decide when it connects or fails.
-class FakeWebSocket extends EventEmitter {
-	constructor() {
-		super();
-		this.state = WS13.State.Connecting;
-		this.sentEMsgs = [];
-		sockets.push(this);
-	}
-
-	setTimeout() {}
-
-	send(data) {
-		this.sentEMsgs.push((data.readUInt32LE(0) & ~PROTO_MASK) >>> 0);
-	}
-
-	disconnect() {
-		this.state = WS13.State.Closed;
-	}
-
-	connect() {
-		this.state = WS13.State.Connected;
-		this.emit('connected');
-	}
-
-	drop() {
-		const wasConnected = this.state == WS13.State.Connected;
-		this.state = WS13.State.Closed;
-		if (wasConnected) {
-			this.emit('disconnected', WS13.StatusCode.AbnormalTermination, '', false);
-		} else {
-			this.emit('error', new Error('connect ECONNREFUSED'));
-		}
-	}
-}
-
-const settle = async () => {
-	for (let i = 0; i < 5; i++) {
-		await setImmediate();
-	}
-};
-
-// Ticks in small steps, so that timers scheduled from promise callbacks start at the right time.
-const advance = async (ms) => {
-	for (let elapsed = 0; elapsed < ms; elapsed += 100) {
-		mock.timers.tick(Math.min(100, ms - elapsed));
-		await settle();
-	}
-};
 
 const countLogons = (socket) => socket.sentEMsgs.filter(eMsg => eMsg == EMsg.ClientLogon).length;
 
 describe('logon timers', () => {
 	const {WebSocket: originalWebSocket} = WS13;
-	let addressId = 0;
 	let onError;
 
 	const logOn = async (options, details = {anonymous: true}) => {
-		const client = new SteamUser({
-			dataDirectory: null,
-			protocol: SteamUser.EConnectionProtocol.WebSocket,
-			// A unique local address isolates each test's entries in the process-wide CM list cache.
-			localAddress: `logon-timers-${++addressId}`,
-			...options
-		});
-		client._apiRequest = async () => ({
-			response: {
-				serverlist: {
-					0: {endpoint: 'cm0:443', type: 'websockets', realm: 'steamglobal', wtd_load: '1'},
-					1: {endpoint: 'cm1:443', type: 'websockets', realm: 'steamglobal', wtd_load: '2'}
-				}
-			}
-		});
+		const client = createClient(options);
 		client.on('error', onError);
 
 		client.logOn(details);
@@ -95,7 +27,7 @@ describe('logon timers', () => {
 	};
 
 	beforeEach(() => {
-		sockets = [];
+		sockets = FakeWebSocket.sockets = [];
 		onError = mock.fn();
 		WS13.WebSocket = FakeWebSocket;
 		mock.timers.enable({apis: ['setTimeout']});

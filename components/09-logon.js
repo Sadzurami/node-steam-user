@@ -381,7 +381,8 @@ class SteamUserLogon extends SteamUserMachineAuth {
 				this._cleanupClosedConnection();
 				this.emit('error', ex);
 			} else {
-				setTimeout(() => this._doConnection(), 1000);
+				// [Local patch] Same 1s delay, but logOff() and logOn() can cancel it, see docs/patches.md#8-retry-timers.
+				this._exponentialBackoff('cmList', 1000, 1000).then(() => this._doConnection());
 			}
 
 			return;
@@ -784,9 +785,6 @@ class SteamUserLogon extends SteamUserMachineAuth {
 		this.emit('debug', `Handle logon response (${EResult[body.eresult]})`);
 
 		this._connecting = false;
-
-		clearTimeout(this._reconnectForCloseDuringAuthTimeout);
-		delete this._reconnectForCloseDuringAuthTimeout;
 
 		clearTimeout(this._logonMsgTimeout);
 		delete this._logonMsgTimeout;

@@ -81,9 +81,9 @@ class WebSocketConnection extends BaseConnection {
 
 			this._disconnected = true;
 			this._debug('WS connection timed out');
-			this.user._connectTimeout = Math.min(this.user._connectTimeout * 2, 10000); // 10 seconds max
 			this.stream.disconnect();
-			this.user._doConnection();
+			// [Local patch] Back off once the timeout is at its maximum, see docs/patches.md#8-retry-timers.
+			this.user._handleConnectionTimeout(this);
 		});
 	}
 

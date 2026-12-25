@@ -132,7 +132,8 @@ independent of `autoRelogin`:
   but `_cleanupClosedConnection()` has already set `_connectionClosed`. `_doConnection()` took that for a `logOff()` and
   returned, with no retry and no `error` event. The retry timer now resets the flag and sets `_connecting`, so a
   `logOn()` during the retry is rejected as usual. This is safe because `logOff()` cancels the timer, and a later
-  `logOff()` sets the flag again.
+  `logOff()` sets the flag again. Only the first retry comes after 1s; later ones back off, see
+  [patch 8](#8-retry-timers).
 
 The two fixes belong together. The stray `_logonMsgTimeout` was the only thing that recovered from a connection dropped
 after the logon message was sent, so clearing it without fixing the retry leaves that case hanging.
@@ -172,3 +173,68 @@ alive, so cancelling those too would delay the process exit after every `logOff(
 ### Known limitations
 
 - `logOff()` called in the same tick as `logOn()` has no effect, because `logOn()` starts on the next tick.
+- `logOff()` followed by `logOn()` while the CM list request is still pending opens two connections. `logOn()` clears
+  `_connectionClosed`, so the first `_doConnection()` carries on as well once the list arrives.
+
+## 8. Retry timers
+
+`components/02-connection.js`, `_handleConnectionClose()`, `_handleConnectionTimeout()` and `_cancelReconnectTimers()`;
+the `timeout` handlers in `components/connection_protocols/`; `components/09-logon.js`, `_doConnection()`;
+`components/07-web.js`, `webLogOn()`; `components/apps.js`, `_resetChangelistUpdateTimer()`.
+
+Retries before logon don't depend on `autoRelogin` and have no attempt limit, so while Steam or a proxy is down, every
+bot keeps reconnecting. With many bots on one connection that adds up, and with password logons every retry can also
+start a new login attempt. All of these retries now share steam-user's own `logOn` backoff: 1s, doubling up to 60s.
+
+### Connection retries
+
+- **Dropped before logon**: `_handleConnectionClose()` retried every second (since patch 7; upstream never got to retry).
+  It now waits for the `logOn` backoff.
+- **Connect timeout**: the `timeout` handlers doubled `_connectTimeout` (1s up to 10s) and reconnected immediately, so a
+  CM that never answers was retried every 10s forever. `_handleConnectionTimeout()` keeps the immediate retries while
+  the timeout can still grow, because slow proxies often just need a longer one. After a full 10s timeout, it's handled
+  like a dropped connection: the CM is avoided for 2 minutes and the next attempt backs off.
+
+Connection attempts per bot in the first 5 minutes of an outage:
+
+| Outage                                 | Before | After |
+| -------------------------------------- | ------ | ----- |
+| Connections are refused or dropped     | ~300   | 10    |
+| Connections time out                   | 33     | 13    |
+
+The backoff is shared with the retries after `ServiceUnavailable`, `TryAnotherCM` and a missing logon response, so mixed
+failures keep increasing the same delay. It starts over after a successful logon or a definitive answer from Steam (e.g.
+a wrong password). `logOff()` cancels a pending retry, and `logOn()` replaces it with an immediate attempt. Neither resets
+the delay, so the next failure continues from where it was.
+
+The retry calls `_doConnection()` instead of `_enqueueLogonAttempt()`. The latter goes through `logOn(true)`, which
+recreates `_ttlCache` and so forgets which CMs to avoid.
+
+`_reconnectForCloseDuringAuthTimeout` is gone, also from `index.js`. Everything that cleared it resets the `logOn` backoff
+too.
+
+### Retries that outlived the connection
+
+- **CM list request**: the retry was a plain `setTimeout` that nothing could cancel. `logOff()` followed by `logOn()`
+  within 1s left it running, and it opened a second connection. It's now the `cmList` backoff, which
+  `_cancelReconnectTimers()` cancels. It still waits 1s and gives up with an `error` after 10 attempts: it's limited, bots
+  with the same connection settings share the request (patch 3), and backing off would delay that `error` from ~10s to
+  ~4 minutes. It has its own name because a fixed 1s delay under `logOn` would reset that backoff.
+- **`webLogOn()`**: if the request failed right after the client had disconnected, a retry was still queued. `webLogOn()`
+  throws while logged off, and in a timer that's an unhandled rejection, which ends the process. It's no longer
+  retried then; the next logon calls `webLogOn()` itself.
+- **PICS changelist polling** (`enablePicsCache`): a request that was pending on disconnect timed out 10s later and
+  restarted the polling timer. The client kept polling while logged off, which also kept the process alive after
+  `logOff()`. Changing `enablePicsCache` or `changelistUpdateInterval` while logged off started it too. The timer now only
+  starts while logged on, and every logon starts polling again.
+
+### Checked and left as they are
+
+| Timer                                                          | Why                                                                     |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Relogon after a lost session (`_handleLogOff`, `autoRelogin`)  | 1s once per lost session. If it fails, the `logOn` backoff takes over.  |
+| `ServiceUnavailable`, `TryAnotherCM`, missing logon response   | Already use the `logOn` backoff.                                        |
+| `webLogOn()` while logged on                                   | Already backs off up to 60s, and is cancelled on disconnect.            |
+| CDN downloads, CM pings, job and request timeouts              | They only fail the request, nothing is retried.                         |
+
+The backoff has no random jitter, so bots that lose the same connection at the same moment also retry at the same moment.

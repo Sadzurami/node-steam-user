@@ -439,7 +439,8 @@ class SteamUserApps extends SteamUserAppAuth {
 	_resetChangelistUpdateTimer() {
 		this._clearChangelistUpdateTimer();
 
-		if (this.options.enablePicsCache && this.options.changelistUpdateInterval) {
+		// [Local patch] Don't poll while we're not logged on, see docs/patches.md#8-retry-timers.
+		if (this.steamID && this.options.enablePicsCache && this.options.changelistUpdateInterval) {
 			if (this.options.changelistUpdateInterval < 1000) {
 				this._warn(`Option changelistUpdateInterval with value '${this.options.changelistUpdateInterval}' is below the required minimum of '1000'. Clamping to '1000'.`);
 				this.options.changelistUpdateInterval = 1000;

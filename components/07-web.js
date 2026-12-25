@@ -56,6 +56,12 @@ class SteamUserWeb extends SteamUserWebAPI {
 			});
 		}).catch((err) => {
 			this.emit('debug', `Failed to get web session: ${err.message}`);
+
+			// [Local patch] webLogOn() throws when we're not logged on, see docs/patches.md#8-retry-timers.
+			if (!this.steamID) {
+				return;
+			}
+
 			this._exponentialBackoff('webLogOn', 1000, 60000).then(() => this.webLogOn());
 		});
 	}

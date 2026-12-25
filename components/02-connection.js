@@ -9,6 +9,9 @@ const EResult = require('../enums/EResult.js');
 const SteamUserBase = require('./00-base.js');
 const SteamUserEnums = require('./01-enums.js');
 
+// [Local patch] Longest time to wait for a CM to connect, see docs/patches.md#8-retry-timers.
+const MAX_CONNECT_TIMEOUT = 10000;
+
 class SteamUserConnection extends SteamUserEnums {
 	/**
 	 * Handle the closure of our underlying connection.
@@ -43,21 +46,38 @@ class SteamUserConnection extends SteamUserEnums {
 				this._ttlCache.add(`CM_DQ_${this._lastChosenCM.type}_${this._lastChosenCM.endpoint}`, 1, 1000 * 60 * 2);
 			}
 
-			// We save this timeout reference because it's possible that we handle connection close before we fully handle
-			// a logon response. In that case, we'll cancel this timeout when we handle the logon response.
+			// It's possible that we handle connection close before we fully handle a logon response. In that case, handling
+			// the logon response resets the logOn backoff, which cancels this retry.
 			// This isn't an issue in the reverse case, since a handled logon response will tear down the connection and
 			// remove all listeners.
-			this._reconnectForCloseDuringAuthTimeout = setTimeout(() => {
+			// [Local patch] Back off instead of retrying every second, see docs/patches.md#8-retry-timers.
+			this._exponentialBackoff('logOn', 1000, 60000).then(() => {
 				// [Local patch] _cleanupClosedConnection() set these as if logOff() was called, which would stop the retry,
 				// see docs/patches.md#7-logon-timers.
 				this._connecting = true;
 				this._connectionClosed = false;
 				this._doConnection();
-			}, 1000);
+			});
 		} else {
 			// connection closed while we were connected; fire logoff
 			this._handleLogOff(EResult.NoConnection, 'NoConnection');
 		}
+	}
+
+	/**
+	 * [Local patch] Handle a CM that didn't respond in time. Retry immediately while the timeout can still grow, then
+	 * back off like for any other closed connection. See docs/patches.md#8-retry-timers.
+	 * @param {BaseConnection} conn
+	 * @protected
+	 */
+	_handleConnectionTimeout(conn) {
+		if (this._connectTimeout >= MAX_CONNECT_TIMEOUT) {
+			this._handleConnectionClose(conn);
+			return;
+		}
+
+		this._connectTimeout = Math.min(this._connectTimeout * 2, MAX_CONNECT_TIMEOUT);
+		this._doConnection();
 	}
 
 	_cleanupClosedConnection() {
@@ -85,8 +105,8 @@ class SteamUserConnection extends SteamUserEnums {
 	_cancelReconnectTimers(dontClearBackoffTime) {
 		this._resetExponentialBackoff('logOn', dontClearBackoffTime);
 		this._resetExponentialBackoff('webLogOn', dontClearBackoffTime);
-
-		clearTimeout(this._reconnectForCloseDuringAuthTimeout);
+		// [Local patch] See docs/patches.md#8-retry-timers.
+		this._resetExponentialBackoff('cmList', dontClearBackoffTime);
 	}
 
 	/**
